@@ -15,7 +15,7 @@ rustix = { version = "1.1", default-features = false, features = ["std", "fs", "
 serde = { version = "1", features = ["derive"] }
 # Tidies up when the terminal is closed, and keeps Ctrl+C in an editor or
 # command from ending the file manager too.
-signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+signal-hook = { version = "0.4", default-features = false, features = ["iterator"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 unicode-width = { version = "0.2", default-features = false }
 
