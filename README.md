@@ -176,7 +176,8 @@ release settings. December 2026, AMD Ryzen 7 5800H, Manjaro Linux. Lower is bett
 
 - Copies, and moves to another disk, keep dates and permissions, but not owners, ACLs or extended
   attributes. Moves on the same disk keep everything.
-- The viewer expects UTF-8.
+- The viewer shows text as UTF-8. In other encodings, letters outside ASCII appear as `·`, and
+  UTF-16 files open as hex.
 - No network, no image preview, no browsing inside archives, no archives with a password.
 - A slow network drive can block the window while a folder is read.
 - `kill -9` or a power cut during a copy can leave a hidden `.midrust-*.tmp` file.
