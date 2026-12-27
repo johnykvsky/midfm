@@ -1,0 +1,39 @@
+[package]
+name = "midrust"
+version = "0.0.2"
+edition = "2024"
+rust-version = "1.88"
+description = "Simple single-panel file manager for the terminal"
+license = "MIT"
+
+[dependencies]
+# Local time. Reads the time zones of the system.
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+# Renaming without overwriting, and the user id for the trash folder.
+rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+# Tidies up when the terminal is closed, and keeps Ctrl+C in an editor or
+# command from ending the file manager too.
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+unicode-width = { version = "0.2", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+dbg_macro = "warn"
+allow_attributes_without_reason = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
