@@ -26,7 +26,17 @@ A simple single-panel file manager for the terminal.
 - Five colour themes, and every colour can be changed
 - Small and quick: see [Benchmark](#benchmark)
 
-## Install
+## Download
+
+[Releases](https://github.com/johnykvsky/midrust/releases) have a build for x86-64, made on Ubuntu
+24.04: it needs glibc 2.39 or newer. To install it for the current user, with `~/.local/bin` in your
+`PATH`:
+
+```sh
+tar -xzf midrust-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1
+```
+
+## Build and install
 
 Needs Rust 1.88 or newer.
 
