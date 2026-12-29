@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,6 +66,7 @@ pub fn extract(archive: &Path, target: &Path, cancel: &AtomicBool) -> io::Result
         if result.is_ok() {
             return Ok(());
         }
+        unlock(&stage);
         let cleanup = fs::remove_dir_all(&stage);
         if let Err(e) = result {
             failure = format!("{tool}: {e}");
@@ -86,13 +88,32 @@ fn finish(stage: &Path, target: &Path, stem: &OsStr) -> io::Result<()> {
         .take(2)
         .collect::<io::Result<Vec<_>>>()?;
     if names.len() == 1 && fs::symlink_metadata(&inner).is_ok_and(|m| m.is_dir()) {
+        // Moving a folder to another one needs write access to it, and an archive
+        // can hold read-only folders.
+        let mode = fs::symlink_metadata(&inner)?.permissions();
+        for folder in [stage, &inner] {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+        }
         rename_new(&inner, target)?;
+        fs::set_permissions(target, mode)?;
         // Empty now; a leftover would only be an empty hidden folder.
         let _ = fs::remove_dir(stage);
     } else {
         rename_new(stage, target)?;
     }
     Ok(())
+}
+
+/// Makes read-only folders writable, so that they can be deleted. What does not
+/// work shows up when deleting.
+fn unlock(folder: &Path) {
+    let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        // Not true for links.
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            unlock(&entry.path());
+        }
+    }
 }
 
 fn run(tool: &str, archive: &Path, to: &Path, cancel: &AtomicBool) -> io::Result<()> {
@@ -218,6 +239,37 @@ mod tests {
         fs::remove_dir_all(root.join("app")).unwrap();
         extract(&archive, &root.join("app"), &AtomicBool::new(false)).unwrap();
         assert!(root.join("app/run").is_file());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 2, "no leftovers");
+    }
+
+    #[test]
+    fn read_only_folders_in_an_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mode = |name: &str, mode| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(root.join(name), mode).unwrap();
+        };
+        fs::create_dir_all(root.join("app/sub")).unwrap();
+        fs::write(root.join("app/sub/run"), "x").unwrap();
+        mode("app/sub", 0o555);
+        mode("app", 0o555);
+        let archive = tar(root, "app.tgz", "app");
+        let whole = fs::read(&archive).unwrap();
+        unlock(&root.join("app"));
+        fs::remove_dir_all(root.join("app")).unwrap();
+
+        let no = AtomicBool::new(false);
+        extract(&archive, &root.join("app"), &no).unwrap();
+        assert!(root.join("app/sub/run").is_file());
+        let meta = fs::metadata(root.join("app")).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o555);
+        unlock(&root.join("app"));
+
+        // The name is taken: everything has to be removed again.
+        assert!(extract(&archive, &root.join("app"), &no).is_err());
+        fs::write(&archive, &whole[..whole.len() - 8]).unwrap();
+        assert!(extract(&archive, &root.join("new"), &no).is_err());
         assert_eq!(fs::read_dir(root).unwrap().count(), 2, "no leftovers");
     }
 

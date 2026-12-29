@@ -313,6 +313,70 @@ fn runs_commands_and_cd() {
 }
 
 #[test]
+fn commands_get_names_that_are_no_options() {
+    let mut t = Test::new();
+    fs::write(t.at("-rf"), "").unwrap();
+    t.app.reload(None);
+    t.go("-rf");
+    t.press(KeyCode::Char(':'));
+    t.app.paste("printf '%s,' \"$f\" \"$@\" > out");
+    let Some(Action::Run(mut external)) = t.press(KeyCode::Enter) else {
+        panic!("nothing to run");
+    };
+    assert!(external.command.status().unwrap().success());
+    assert_eq!(fs::read_to_string(t.at("out")).unwrap(), "./-rf,./-rf,");
+    assert_eq!(argument(OsStr::new("b.txt")), "b.txt");
+}
+
+#[test]
+fn commands_run_in_a_shell_that_knows_them() {
+    let shell = |s: &str| command_shell(s.into());
+    assert_eq!(shell("/usr/bin/zsh"), "/usr/bin/zsh");
+    assert_eq!(shell("bash"), "bash");
+    assert_eq!(shell("/usr/bin/fish"), "sh");
+    assert_eq!(shell("/bin/tcsh"), "sh");
+}
+
+#[test]
+fn cd_understands_quotes() {
+    let mut t = Test::new();
+    fs::create_dir(t.at("my folder")).unwrap();
+    fs::create_dir(t.at("a\\ b")).unwrap();
+    for (typed, name) in [
+        ("cd my folder", "my folder"),
+        ("cd \"my folder\"", "my folder"),
+        ("cd 'my folder'", "my folder"),
+        ("cd my\\ folder/", "my folder"),
+        ("cd a\\ b", "a\\ b"),
+    ] {
+        t.press(KeyCode::Char(':'));
+        t.app.paste(typed);
+        t.press(KeyCode::Enter);
+        assert_eq!(t.app.folder, t.at(name), "{typed}");
+        t.press(KeyCode::Left);
+    }
+}
+
+#[test]
+fn what_is_left_stays_marked() {
+    let mut t = Test::new();
+    fs::write(t.at("target/b.txt"), "old").unwrap();
+    for name in ["b.txt", "run.sh"] {
+        t.go(name);
+        t.press(KeyCode::Char(' '));
+    }
+    let target = t.at("target");
+    t.press(KeyCode::F(5));
+    t.answer(target.to_str().unwrap());
+    t.wait();
+    t.press(KeyCode::Char('s'));
+    t.wait();
+    assert!(t.at("target/run.sh").exists());
+    let left: Vec<_> = t.app.marks.iter().collect();
+    assert_eq!(left, ["b.txt"]);
+}
+
+#[test]
 fn survives_a_deleted_folder() {
     let mut t = Test::new();
     t.press(KeyCode::Enter);

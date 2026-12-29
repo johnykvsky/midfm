@@ -30,8 +30,8 @@ pub fn put(path: &Path) -> io::Result<()> {
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-/// The freedesktop.org trash: the one in the home folder, or `.Trash-<uid>` at
-/// the top of another disk. Nothing is ever copied between disks.
+/// The freedesktop.org trash: the one in the home folder, or one at the top of
+/// another disk. Nothing is ever copied between disks.
 #[cfg(not(target_os = "macos"))]
 pub fn put(path: &Path) -> io::Result<()> {
     let home = std::env::var_os("XDG_DATA_HOME")
@@ -46,18 +46,11 @@ pub fn put(path: &Path) -> io::Result<()> {
 #[cfg(not(target_os = "macos"))]
 fn put_with_home(path: &Path, home: &Path) -> io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::os::unix::fs::MetadataExt;
 
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let folder = fs::canonicalize(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     let device = fs::metadata(&folder)?.dev();
-    let private = |dir: &Path| {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-    };
-
     private(home)?;
     let (trash, recorded) = if fs::metadata(home)?.dev() == device {
         (home.to_path_buf(), folder.join(name))
@@ -68,21 +61,7 @@ fn put_with_home(path: &Path, home: &Path) -> io::Result<()> {
             .last()
             .unwrap_or(&folder)
             .to_path_buf();
-        let uid = rustix::process::getuid().as_raw();
-        let trash = top.join(format!(".Trash-{uid}"));
-        private(&trash).map_err(|e| {
-            io::Error::other(format!(
-                "no trash on this disk ({e}), use Shift+F8 to delete permanently"
-            ))
-        })?;
-        // On a shared disk somebody else could have prepared this folder.
-        let meta = fs::symlink_metadata(&trash)?;
-        if !meta.is_dir() || meta.uid() != uid {
-            return Err(io::Error::other(format!(
-                "{} is not your own folder",
-                trash.display()
-            )));
-        }
+        let trash = trash_on_disk(&top, rustix::process::getuid().as_raw())?;
         let relative = folder.strip_prefix(&top).unwrap_or(&folder).join(name);
         (trash, relative)
     };
@@ -118,13 +97,59 @@ fn put_with_home(path: &Path, home: &Path) -> io::Result<()> {
             Err(e) => {
                 // Without its file the note is useless.
                 let _ = fs::remove_file(&info);
-                if e.kind() != io::ErrorKind::AlreadyExists {
-                    return Err(e);
+                match e.kind() {
+                    io::ErrorKind::AlreadyExists => {}
+                    // The same disk can be mounted twice, for example in
+                    // containers. Renaming does not work between the two.
+                    io::ErrorKind::CrossesDevices => return Err(no_trash(&e)),
+                    _ => return Err(e),
                 }
             }
         }
     }
     Err(io::ErrorKind::AlreadyExists.into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn no_trash(reason: &io::Error) -> io::Error {
+    io::Error::other(format!(
+        "no trash on this disk ({reason}), use Shift+F8 to delete permanently"
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn private(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+/// `.Trash/<uid>` if the administrator prepared `.Trash`, or else `.Trash-<uid>`.
+#[cfg(not(target_os = "macos"))]
+fn trash_on_disk(top: &Path, uid: u32) -> io::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    // On a shared disk somebody else could have prepared this folder.
+    let own = |dir: PathBuf| {
+        private(&dir).map_err(|e| no_trash(&e))?;
+        let meta = fs::symlink_metadata(&dir)?;
+        if meta.is_dir() && meta.uid() == uid {
+            Ok(dir)
+        } else {
+            Err(io::Error::other(format!(
+                "{} is not your own folder",
+                dir.display()
+            )))
+        }
+    };
+    let shared = top.join(".Trash");
+    // Without the sticky bit others could replace what is in it.
+    let usable = fs::symlink_metadata(&shared).is_ok_and(|m| m.is_dir() && m.mode() & 0o1000 != 0);
+    if usable && let Ok(dir) = own(shared.join(uid.to_string())) {
+        return Ok(dir);
+    }
+    own(top.join(format!(".Trash-{uid}")))
 }
 
 fn numbered(name: &std::ffi::OsStr, n: u32) -> std::ffi::OsString {
@@ -200,6 +225,30 @@ mod tests {
             let text = fs::read_to_string(file.path()).unwrap();
             assert!(text.contains(&"%C5%BC".repeat(127)), "the full name");
         }
+    }
+
+    #[test]
+    fn uses_a_prepared_trash_only_if_it_is_safe() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path();
+        let uid = rustix::process::getuid().as_raw();
+        let own = top.join(format!(".Trash-{uid}"));
+        let shared = top.join(".Trash");
+        let mode = |mode| fs::set_permissions(&shared, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(trash_on_disk(top, uid).unwrap(), own);
+        fs::create_dir(&shared).unwrap();
+        mode(0o777);
+        assert_eq!(trash_on_disk(top, uid).unwrap(), own, "not sticky");
+        mode(0o1777);
+        assert_eq!(
+            trash_on_disk(top, uid).unwrap(),
+            shared.join(uid.to_string())
+        );
+        fs::rename(&shared, top.join("elsewhere")).unwrap();
+        symlink("elsewhere", &shared).unwrap();
+        assert_eq!(trash_on_disk(top, uid).unwrap(), own, "a link");
+        assert!(trash_on_disk(top, uid + 1).is_err(), "of somebody else");
     }
 
     #[test]

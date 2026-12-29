@@ -7,7 +7,7 @@ A simple single-panel file manager for the terminal.
 ![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange)
 ![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey)
 
-![midrust with three marked photos in a folder](midrust.png)
+![screenshot](midrust.png)
 
 ## Features
 
@@ -94,8 +94,12 @@ Esc or F3 close.
   be marked or changed.
 - If a file exists: `o` overwrites, `s` skips, `a` and `k` do the same for all, Esc cancels.
 - Permissions: arrows and Space change single ones, or type a number such as `755`.
+- After a copy, move or delete, what failed or was skipped stays marked, to try again.
 - Commands run in the normal terminal. Their output stays until you press Enter, and can be seen
   again with `!`.
+- Commands use your `$SHELL` if it is like `sh` (bash, zsh, dash, ...), otherwise `sh`: `"$@"` does
+  not work in fish. In `$f` and `"$@"`, a name that starts with `-` gets `./` in front, so that it
+  is not taken for an option.
 - Copies get a temporary name until they are complete, so there are no half files. An old file
   stays until the new one is ready.
 - An entry in red with `?` cannot be read, for example a network drive that is gone.
@@ -184,8 +188,8 @@ release settings. December 2026, AMD Ryzen 7 5800H, Manjaro Linux. Lower is bett
 
 ## Limits
 
-- Copies, and moves to another disk, keep dates and permissions, but not owners, ACLs or extended
-  attributes. Moves on the same disk keep everything.
+- Copies, and moves to another disk, keep dates, permissions and hard links among the copied files,
+  but not owners, ACLs or extended attributes. Moves on the same disk keep everything.
 - The viewer shows text as UTF-8. In other encodings, letters outside ASCII appear as `·`, and
   UTF-16 files open as hex.
 - No network, no image preview, no browsing inside archives, no archives with a password.

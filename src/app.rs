@@ -790,7 +790,7 @@ impl App {
                 if entry.name != text {
                     let from = self.path_of(entry);
                     let to = self.folder.join(plain_name(text)?);
-                    ops::rename_new(&from, &to).map_err(name_error)?;
+                    ops::rename_entry(&from, &to).map_err(name_error)?;
                     self.reload(Some(OsStr::new(text)));
                 }
             }
@@ -1034,22 +1034,27 @@ impl App {
             return Ok(None);
         }
         if text == "cd" || text.starts_with("cd ") {
-            let to = text[2..].trim();
-            let to = self.resolve(if to.is_empty() { "~" } else { to });
+            let to = match text[2..].trim() {
+                "" => self.resolve("~"),
+                // As typed first: quotes and backslashes can be in names too.
+                to => Some(self.resolve(to))
+                    .filter(|p| p.is_dir())
+                    .unwrap_or_else(|| self.resolve(&unquoted(to))),
+            };
             self.enter(to, None).map_err(|e| e.to_string())?;
             self.remember(text);
             return Ok(None);
         }
         self.remember(text);
-        let mut command = Command::new(user_shell());
+        let mut command = Command::new(command_shell(user_shell()));
         command
             .arg("-c")
             .arg(text)
             .arg("midrust")
-            .args(self.chosen().iter().map(|e| &e.name))
+            .args(self.chosen().iter().map(|e| argument(&e.name)))
             .current_dir(&self.folder);
         if let Some(entry) = self.current() {
-            command.env("f", &entry.name);
+            command.env("f", argument(&entry.name));
         }
         Ok(Some(Action::Run(Box::new(External {
             command,
@@ -1189,7 +1194,10 @@ impl App {
 
     fn finish(&mut self, title: &str, cancelled: bool, report: &Report) {
         self.job = None;
-        self.marks.clear();
+        // What is left stays marked, to try again.
+        let left: HashSet<&PathBuf> = report.unfinished.iter().collect();
+        self.marks
+            .retain(|name| left.contains(&self.folder.join(name)));
         self.reload(report.select.as_deref());
         self.status = format!("{title}: {} done", count(report.done));
         if report.skipped > 0 {
@@ -1280,6 +1288,45 @@ fn name_error(e: io::Error) -> String {
         "this name already exists".into()
     } else {
         e.to_string()
+    }
+}
+
+/// A name such as `-rf` must not become an option of a command.
+fn argument(name: &OsStr) -> OsString {
+    let mut argument = OsString::new();
+    if name.as_bytes().starts_with(b"-") {
+        argument.push("./");
+    }
+    argument.push(name);
+    argument
+}
+
+/// `my\ folder`, `"my folder"` and `'my folder'` without what the shell removes.
+fn unquoted(text: &str) -> String {
+    for quote in ['"', '\''] {
+        let inner = text.strip_prefix(quote).and_then(|t| t.strip_suffix(quote));
+        if let Some(inner) = inner {
+            return inner.to_owned();
+        }
+    }
+    let mut result = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        result.extend(if c == '\\' { chars.next() } else { Some(c) });
+    }
+    result
+}
+
+/// `"$@"` does not work in fish, csh and others: `sh` runs the commands there.
+fn command_shell(shell: OsString) -> OsString {
+    const LIKE_SH: [&str; 9] = [
+        "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "yash", "busybox",
+    ];
+    let name = Path::new(&shell).file_name();
+    if name.is_some_and(|name| LIKE_SH.iter().any(|known| name == *known)) {
+        shell
+    } else {
+        "sh".into()
     }
 }
 

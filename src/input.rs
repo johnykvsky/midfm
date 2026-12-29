@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_width::UnicodeWidthChar;
 
 #[derive(Debug, Clone, Default)]
 pub struct Input {
@@ -49,6 +50,22 @@ impl Input {
         }
     }
 
+    /// One character as seen on screen: an accent can be a `char` of its own.
+    fn left(&mut self) {
+        while self.cursor > 0 {
+            self.cursor -= 1;
+            if self.chars[self.cursor].width() != Some(0) {
+                break;
+            }
+        }
+    }
+
+    fn right(&mut self) {
+        let rest = self.chars.iter().skip(self.cursor + 1);
+        let accents = rest.take_while(|c| c.width() == Some(0)).count();
+        self.cursor = (self.cursor + 1 + accents).min(self.chars.len());
+    }
+
     pub fn key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
@@ -72,15 +89,19 @@ impl Input {
                 self.chars.drain(self.cursor..end);
             }
             KeyCode::Char(c) if !ctrl => self.insert(c.encode_utf8(&mut [0; 4])),
-            KeyCode::Backspace if self.cursor > 0 => {
-                self.cursor -= 1;
-                self.chars.remove(self.cursor);
+            KeyCode::Backspace => {
+                let end = self.cursor;
+                self.left();
+                self.chars.drain(self.cursor..end);
             }
-            KeyCode::Delete if self.cursor < self.chars.len() => {
-                self.chars.remove(self.cursor);
+            KeyCode::Delete => {
+                let start = self.cursor;
+                self.right();
+                self.chars.drain(start..self.cursor);
+                self.cursor = start;
             }
-            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Right => self.cursor = (self.cursor + 1).min(self.chars.len()),
+            KeyCode::Left => self.left(),
+            KeyCode::Right => self.right(),
             KeyCode::Home => self.cursor = 0,
             KeyCode::End => self.cursor = self.chars.len(),
             _ => {}
@@ -139,6 +160,23 @@ mod tests {
         press(&mut input, KeyCode::Delete);
         assert_eq!(input.text(), "abę.txt");
         assert_eq!(Input::for_rename(".bashrc").before_cursor(), ".bashrc");
+    }
+
+    #[test]
+    fn letters_with_separate_accents_are_one() {
+        let mut input = Input::new("ne\u{301}e\u{301}");
+        press(&mut input, KeyCode::Left);
+        assert_eq!(input.before_cursor(), "ne\u{301}");
+        press(&mut input, KeyCode::Backspace);
+        assert_eq!(input.text(), "ne\u{301}");
+        press(&mut input, KeyCode::Delete);
+        assert_eq!(input.text(), "n");
+        press(&mut input, KeyCode::Delete);
+        press(&mut input, KeyCode::Right);
+        assert_eq!(input.before_cursor(), "n");
+        press(&mut input, KeyCode::Home);
+        press(&mut input, KeyCode::Backspace);
+        assert_eq!(input.text(), "n");
     }
 
     #[test]

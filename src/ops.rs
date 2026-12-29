@@ -1,15 +1,19 @@
 //! Everything that changes files. Long work runs on its own thread as a `Job`.
 
-use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, FileTimes, OpenOptions, Permissions};
+use std::collections::HashMap;
+use std::ffi::{CStr, OsStr, OsString};
+use std::fs::{self, DirBuilder, File, FileTimes, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, openat, unlinkat};
 use rustix::io::Errno;
 
 use crate::listing::file_id;
@@ -67,6 +71,8 @@ pub struct Report {
     pub done: usize,
     pub skipped: usize,
     pub errors: Vec<String>,
+    /// Chosen items that failed, were skipped or not reached.
+    pub unfinished: Vec<PathBuf>,
     /// Put the cursor here.
     pub select: Option<OsString>,
 }
@@ -129,6 +135,8 @@ impl Job {
             progress: Arc::clone(&progress),
             sender,
             for_all: None,
+            linked: HashMap::new(),
+            network: false,
             report: Report::default(),
         };
         std::thread::Builder::new()
@@ -155,15 +163,29 @@ struct Worker {
     sender: Sender<Message>,
     /// "All" was chosen: overwrite or not.
     for_all: Option<bool>,
+    /// Copies of files with several hard links, by the id of the source.
+    linked: HashMap<(u64, u64), Linked>,
+    /// The destination is a network drive.
+    network: bool,
     report: Report,
+}
+
+struct Linked {
+    copy: PathBuf,
+    copy_id: (u64, u64),
+    /// Of the source. After a move its id can belong to a new file.
+    len: u64,
+    modified: Option<SystemTime>,
 }
 
 impl Worker {
     fn run(&mut self, task: Task) {
         match task {
             Task::Transfer(kind, items) => self.transfer_all(kind, &items),
-            Task::Trash(items) => self.remove_all(&items, trash::put),
-            Task::Delete(items) => self.remove_all(&items, delete),
+            Task::Trash(items) => {
+                self.remove_all(&items, |_, path| trash::put(path).map(|()| true))
+            }
+            Task::Delete(items) => self.remove_all(&items, Self::delete),
             Task::Extract(path, folder) => {
                 self.show(&path);
                 match archive::extract(&path, &folder, &self.progress.cancel) {
@@ -199,21 +221,107 @@ impl Worker {
         }
     }
 
-    fn remove_all(&mut self, items: &[Item], remove: fn(&Path) -> io::Result<()>) {
+    /// `remove` returns false if something is left, which it has reported itself.
+    fn remove_all(&mut self, items: &[Item], remove: fn(&mut Self, &Path) -> io::Result<bool>) {
         for item in items {
             if self.cancelled() {
-                break;
+                self.report.unfinished.push(item.path.clone());
+                continue;
             }
             self.show(&item.path);
             let result = fs::symlink_metadata(&item.path).and_then(|meta| {
                 if file_id(&meta) != item.id {
                     return Err(io::Error::other("has been replaced meanwhile, not deleted"));
                 }
-                remove(&item.path)
+                remove(self, &item.path)
             });
             match result {
-                Ok(()) => self.report.done += 1,
-                Err(e) => self.fail(&item.path, &e),
+                Ok(true) => self.report.done += 1,
+                Ok(false) => self.report.unfinished.push(item.path.clone()),
+                Err(e) => {
+                    self.fail(&item.path, &e);
+                    self.report.unfinished.push(item.path.clone());
+                }
+            }
+        }
+    }
+
+    fn delete(&mut self, path: &Path) -> io::Result<bool> {
+        if fs::symlink_metadata(path)?.is_dir() {
+            self.delete_folder(CWD, path.as_os_str(), path)
+        } else {
+            fs::remove_file(path)?;
+            Ok(true)
+        }
+    }
+
+    /// Goes on after a failure, and can be cancelled between two files. Works
+    /// relative to open folders: nobody can put a link in the way that leads
+    /// out of the tree.
+    fn delete_folder(
+        &mut self,
+        parent: BorrowedFd<'_>,
+        name: &OsStr,
+        path: &Path,
+    ) -> io::Result<bool> {
+        self.show(path);
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let folder = match openat(parent, name, flags, Mode::empty()) {
+            // Even a folder that cannot be read can be removed if it is empty.
+            Err(Errno::ACCESS) => {
+                unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(|_| Errno::ACCESS)?;
+                return Ok(true);
+            }
+            result => result?,
+        };
+        // All names first: deleting while reading can skip some.
+        let mut children = Vec::new();
+        for child in Dir::read_from(&folder)? {
+            let child = child?;
+            if ![c".", c".."].contains(&child.file_name()) {
+                children.push((child.file_name().to_owned(), child.file_type()));
+            }
+        }
+        let mut complete = true;
+        for (name, kind) in children {
+            if self.cancelled() {
+                return Ok(false);
+            }
+            complete &= self.delete_child(folder.as_fd(), &name, kind, path);
+        }
+        if complete {
+            unlinkat(parent, name, AtFlags::REMOVEDIR)?;
+        }
+        Ok(complete)
+    }
+
+    fn delete_child(
+        &mut self,
+        folder: BorrowedFd<'_>,
+        name: &CStr,
+        kind: FileType,
+        parent: &Path,
+    ) -> bool {
+        let name = OsStr::from_bytes(name.to_bytes());
+        let remove_file = || unlinkat(folder, name, AtFlags::empty());
+        let result = match kind {
+            FileType::Directory => self.delete_folder(folder, name, &parent.join(name)),
+            // Some filesystems do not tell the type.
+            FileType::Unknown => match remove_file() {
+                Err(Errno::ISDIR | Errno::PERM) => {
+                    self.delete_folder(folder, name, &parent.join(name))
+                }
+                result => result.map(|()| true).map_err(io::Error::from),
+            },
+            _ => remove_file().map(|()| true).map_err(io::Error::from),
+        };
+        match result {
+            Ok(complete) => complete,
+            // Somebody else was faster.
+            Err(e) if e.kind() == ErrorKind::NotFound => true,
+            Err(e) => {
+                self.fail(&parent.join(name), &e);
+                false
             }
         }
     }
@@ -230,16 +338,22 @@ impl Worker {
         let total = total.sum();
         self.progress.total.store(total, Ordering::Relaxed);
         for (from, to) in items {
-            if self.cancelled() {
-                break;
-            }
-            if let Err(e) = check_not_inside(from, to) {
-                self.fail(from, &e);
-            } else if self.transfer(kind, from, to) {
+            if !self.cancelled() && self.transfer_item(kind, from, to) {
                 self.report.done += 1;
                 self.report.select = to.file_name().map(OsStr::to_owned);
+            } else {
+                self.report.unfinished.push(from.clone());
             }
         }
+    }
+
+    fn transfer_item(&mut self, kind: Transfer, from: &Path, to: &Path) -> bool {
+        if let Err(e) = check_not_inside(from, to) {
+            self.fail(from, &e);
+            return false;
+        }
+        self.network = to.parent().is_some_and(is_network);
+        self.transfer(kind, from, to)
     }
 
     fn measure(&self, path: &Path) -> u64 {
@@ -272,7 +386,7 @@ impl Worker {
     fn try_transfer(&mut self, kind: Transfer, from: &Path, to: &Path) -> io::Result<bool> {
         let meta = fs::symlink_metadata(from)?;
         if kind == Transfer::Move {
-            match rename_new(from, to) {
+            match rename_entry(from, to) {
                 Ok(()) => return Ok(true),
                 Err(e)
                     if matches!(
@@ -314,7 +428,12 @@ impl Worker {
         // until the new one is complete.
         let temp = temp_path(to)?;
         let result = if meta.is_symlink() {
-            fs::read_link(from).and_then(|target| symlink(target, &temp))
+            fs::read_link(from)
+                .and_then(|target| symlink(target, &temp))
+                .map(|()| keep_link_date(&temp, &meta))
+        } else if self.link_again(&meta, &temp) {
+            self.advance(meta.len());
+            Ok(())
         } else if meta.is_file() {
             self.copy_file(kind, from, &temp)
         } else {
@@ -322,7 +441,12 @@ impl Worker {
         };
         let result = result.and_then(|()| {
             if replace {
-                fs::rename(&temp, to)
+                fs::rename(&temp, to)?;
+                // Renaming does nothing if both are links to the same file.
+                match fs::remove_file(&temp) {
+                    Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+                    _ => Ok(()),
+                }
             } else {
                 rename_new(&temp, to)
             }
@@ -332,10 +456,38 @@ impl Worker {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
+        if meta.is_file() && meta.nlink() > 1 {
+            self.remember_link(&meta, to);
+        }
         if kind == Transfer::Move {
             fs::remove_file(from)?;
         }
         Ok(true)
+    }
+
+    fn remember_link(&mut self, meta: &fs::Metadata, copy: &Path) {
+        if let Ok(copied) = fs::symlink_metadata(copy) {
+            let linked = Linked {
+                copy: copy.to_path_buf(),
+                copy_id: file_id(&copied),
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            };
+            self.linked.insert(file_id(meta), linked);
+        }
+    }
+
+    /// Links to the copy if another name of this file was copied before.
+    /// False if there is none, or the disk has no hard links.
+    fn link_again(&self, meta: &fs::Metadata, temp: &Path) -> bool {
+        let Some(linked) = self.linked.get(&file_id(meta)) else {
+            return false;
+        };
+        let same = |m: fs::Metadata| file_id(&m) == linked.copy_id;
+        linked.len == meta.len()
+            && linked.modified == meta.modified().ok()
+            && fs::symlink_metadata(&linked.copy).is_ok_and(same)
+            && fs::hard_link(&linked.copy, temp).is_ok()
     }
 
     fn transfer_folder(
@@ -345,7 +497,9 @@ impl Worker {
         to: &Path,
         meta: &fs::Metadata,
     ) -> io::Result<bool> {
-        let created = match fs::create_dir(to) {
+        // Never more open than the source, not even while the copy is made.
+        let mode = meta.mode() & 0o777 | 0o700;
+        let created = match DirBuilder::new().mode(mode).create(to) {
             Ok(()) => true,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 let old = fs::symlink_metadata(to)?;
@@ -396,8 +550,10 @@ impl Worker {
             }
         }
         keep_attributes(&target, &source.metadata()?);
-        if kind == Transfer::Move {
-            // The source is deleted next: the copy has to be on the disk.
+        // The source of a move is deleted next: the copy has to be on the disk.
+        // A network drive may notice only when closing the file that it is full,
+        // and Rust does not report errors from closing.
+        if kind == Transfer::Move || self.network {
             target.sync_all()?;
         }
         Ok(())
@@ -446,8 +602,43 @@ fn keep_attributes(file: &File, meta: &fs::Metadata) {
     if let Ok(modified) = meta.modified() {
         let _ = file.set_times(FileTimes::new().set_modified(modified));
     }
-    // Without setuid and setgid, like `cp`.
-    let _ = file.set_permissions(Permissions::from_mode(meta.mode() & 0o777));
+    // Without setuid and setgid, like `cp`. But a new folder in a shared one may
+    // have got setgid from there, and keeps it.
+    let inherited = if meta.is_dir() {
+        file.metadata().map_or(0, |m| m.mode() & 0o2000)
+    } else {
+        0
+    };
+    let _ = file.set_permissions(Permissions::from_mode(meta.mode() & 0o777 | inherited));
+}
+
+/// Not every filesystem can store it, as with `keep_attributes`.
+fn keep_link_date(link: &Path, meta: &fs::Metadata) {
+    use rustix::fs::{Timespec, Timestamps, UTIME_OMIT, utimensat};
+    let times = Timestamps {
+        last_access: Timespec {
+            tv_sec: 0,
+            tv_nsec: UTIME_OMIT,
+        },
+        last_modification: Timespec {
+            tv_sec: meta.mtime(),
+            tv_nsec: meta.mtime_nsec() as _,
+        },
+    };
+    let _ = utimensat(CWD, link, &times, AtFlags::SYMLINK_NOFOLLOW);
+}
+
+#[cfg(target_os = "linux")]
+fn is_network(folder: &Path) -> bool {
+    const NFS: u32 = 0x6969;
+    const SMB: u32 = 0xFF53_4D42;
+    const SMB2: u32 = 0xFE53_4D42;
+    rustix::fs::statfs(folder).is_ok_and(|fs| [NFS, SMB, SMB2].contains(&(fs.f_type as u32)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_network(_: &Path) -> bool {
+    false
 }
 
 fn device(path: &Path) -> Option<u64> {
@@ -466,17 +657,9 @@ fn check_not_inside(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn delete(path: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(path)?.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    }
-}
-
 /// Renames, but never over something that exists.
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use rustix::fs::{RenameFlags, renameat_with};
     match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
         // Some filesystems do not know the flag.
         Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
@@ -487,6 +670,39 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
         }
         result => Ok(result?),
     }
+}
+
+/// Like `rename_new`, but `photo.JPG` can become `photo.jpg` on disks where both
+/// are the same name, such as USB sticks.
+pub fn rename_entry(from: &Path, to: &Path) -> io::Result<()> {
+    match rename_new(from, to) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists && same_entry(from, to) => {
+            // Directly, some systems report success and change nothing.
+            let temp = temp_path(to)?;
+            rename_new(from, &temp)?;
+            rename_new(&temp, to).inspect_err(|_| {
+                // Back to the old name; the first error is the one to show.
+                let _ = rename_new(&temp, from);
+            })
+        }
+        result => result,
+    }
+}
+
+/// Two names of one entry. Two hard links are also the same file, but then the
+/// folder lists both.
+fn same_entry(from: &Path, to: &Path) -> bool {
+    let id = |path| fs::symlink_metadata(path).ok().map(|m| file_id(&m));
+    if from.parent() != to.parent() || from == to || id(from) != id(to) {
+        return false;
+    }
+    let (Some(folder), Some(name)) = (to.parent(), to.file_name()) else {
+        return false;
+    };
+    // If in doubt, do not touch it.
+    fs::read_dir(folder)
+        .and_then(|mut list| list.try_fold(false, |found, e| Ok(found || e?.file_name() == name)))
+        .is_ok_and(|listed| !listed)
 }
 
 /// A hidden name next to `path`, for work in progress.
@@ -701,6 +917,127 @@ mod tests {
         assert_eq!(run(Task::Delete(vec![right]), Answer::Cancel).done, 1);
         assert!(!src.exists());
         assert!(kept.join("file").exists(), "links are not followed");
+    }
+
+    #[test]
+    fn deleting_names_what_failed_and_does_the_rest() {
+        if rustix::process::getuid().is_root() {
+            return; // Nothing is forbidden for root.
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let src = tree(dir.path());
+        let mode = |name: &str, mode| {
+            fs::set_permissions(src.join(name), Permissions::from_mode(mode)).unwrap();
+        };
+        fs::create_dir(src.join("closed-but-empty")).unwrap();
+        mode("closed-but-empty", 0);
+        mode("sub", 0o555);
+        let item = Item {
+            path: src.clone(),
+            id: file_id(&fs::symlink_metadata(&src).unwrap()),
+        };
+        let report = run(Task::Delete(vec![item]), Answer::Cancel);
+        mode("sub", 0o755);
+        assert_eq!(report.done, 0);
+        assert_eq!(report.unfinished, std::slice::from_ref(&src));
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert!(report.errors[0].contains("src/sub/b: "));
+        let left: Vec<_> = fs::read_dir(&src).unwrap().collect();
+        assert_eq!(left.len(), 1, "only the folder with the problem");
+    }
+
+    #[test]
+    fn deleting_can_be_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = tree(dir.path());
+        let progress = Arc::new(Progress::default());
+        progress.cancel.store(true, Ordering::Relaxed);
+        let mut worker = Worker {
+            progress,
+            sender: channel().0,
+            for_all: None,
+            linked: HashMap::new(),
+            network: false,
+            report: Report::default(),
+        };
+        // As if cancelled right after the first look at the folder.
+        assert!(!worker.delete(&src).unwrap());
+        assert!(worker.report.errors.is_empty());
+        check_tree(&src);
+    }
+
+    #[test]
+    fn keeps_hard_links_and_dates_of_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = tree(dir.path());
+        fs::hard_link(src.join("a"), src.join("sub/a2")).unwrap();
+        let old = fs::metadata("/").unwrap();
+        keep_link_date(&src.join("link"), &old);
+        let dst = dir.path().join("dst");
+        fs::create_dir(&dst).unwrap();
+        fs::write(dst.join("a"), "old a").unwrap();
+        // The second time every file exists already.
+        for _ in 0..2 {
+            let report = transfer(Transfer::Copy, &src, &dst, Answer::Overwrite);
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            check_tree(&dst);
+            let meta = |n: &str| fs::symlink_metadata(dst.join(n)).unwrap();
+            assert_eq!(file_id(&meta("a")), file_id(&meta("sub/a2")));
+            assert_ne!(
+                file_id(&meta("a")),
+                file_id(&fs::metadata(src.join("a")).unwrap())
+            );
+            assert_eq!(meta("link").mtime(), old.mtime());
+            assert_eq!(fs::read_dir(&dst).unwrap().count(), 3, "no leftovers");
+        }
+    }
+
+    #[test]
+    fn a_new_folder_is_never_more_open_than_its_source() {
+        if rustix::process::getuid().is_root() {
+            return; // Can read every folder.
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        fs::create_dir(&src).unwrap();
+        // Cannot be listed, so the copy stops right after creating the folder.
+        fs::set_permissions(&src, Permissions::from_mode(0o300)).unwrap();
+        let report = transfer(Transfer::Copy, &src, &dst, Answer::Cancel);
+        assert_eq!((report.errors.len(), report.unfinished), (1, vec![src]));
+        assert_eq!(fs::metadata(&dst).unwrap().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn a_new_folder_keeps_the_group_rule_of_a_shared_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = tree(dir.path());
+        let shared = dir.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, Permissions::from_mode(0o2775)).unwrap();
+        fs::create_dir(shared.join("new")).unwrap();
+        transfer(Transfer::Copy, &src, &shared.join("dst"), Answer::Cancel);
+        let setgid = |n: &str| fs::metadata(shared.join(n)).unwrap().mode() & 0o2000;
+        assert_eq!(setgid("dst"), setgid("new"));
+    }
+
+    /// Only interesting with TMPDIR on a disk that ignores case.
+    #[test]
+    fn changes_only_the_case_of_a_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |n: &str| dir.path().join(n);
+        fs::write(at("foo"), "x").unwrap();
+        fs::create_dir(at("bar")).unwrap();
+        rename_entry(&at("foo"), &at("FOO")).unwrap();
+        let report = transfer(Transfer::Move, &at("bar"), &at("Bar"), Answer::Cancel);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let list = fs::read_dir(dir.path()).unwrap();
+        let mut names: Vec<_> = list.map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["Bar", "FOO"]);
+        // The same file, but two names: renaming would lose one.
+        fs::hard_link(at("FOO"), at("other")).unwrap();
+        assert!(rename_entry(&at("FOO"), &at("other")).is_err());
+        assert!(at("FOO").exists() && at("other").exists());
     }
 
     #[test]
