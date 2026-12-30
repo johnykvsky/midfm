@@ -19,7 +19,7 @@ A simple single-panel file manager for the terminal.
 - A question before anything is overwritten, with size and date of both files
 - Delete to the trash, or forever
 - Built-in viewer for text and binary files of any size, with search
-- Editor of your choice on F4, such as its companion [nanorust](#companion-editor)
+- Editor of your choice on F4, such as its companion [nanor](#companion-editor)
 - Rename, new folder, permissions, extracting archives, copying paths as text
 - Shell commands and a shell in the current folder
 - Settings in one TOML file with comments
@@ -131,12 +131,12 @@ bookmarks = ["~", "~/Downloads", "/etc"]
 
 ### Companion editor
 
-[nanorust](https://github.com/johnykvsky/nanorust) is a simple text editor for the terminal, made to
+[nanor](https://github.com/johnykvsky/nanor) is a simple text editor for the terminal, made to
 go with midfm: small and quick, with the usual keys and the same five colour themes. To use it for
 F4, install it and set:
 
 ```toml
-editor = "nanorust"
+editor = "nanor"
 ```
 
 ### Themes
