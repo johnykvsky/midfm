@@ -1,13 +1,13 @@
-# midrust
+# midfm
 
 A simple single-panel file manager for the terminal.
 
-[![CI](https://github.com/johnykvsky/midrust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/johnykvsky/midrust/actions/workflows/ci.yml)
+[![CI](https://github.com/johnykvsky/midfm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/johnykvsky/midfm/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange)
 ![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey)
 
-![screenshot](midrust.png)
+![screenshot](midfm.png)
 
 ## Features
 
@@ -28,12 +28,12 @@ A simple single-panel file manager for the terminal.
 
 ## Download
 
-[Releases](https://github.com/johnykvsky/midrust/releases) have a build for x86-64, made on Ubuntu
+[Releases](https://github.com/johnykvsky/midfm/releases) have a build for x86-64, made on Ubuntu
 24.04: it needs glibc 2.39 or newer. To install it for the current user, with `~/.local/bin` in your
 `PATH`:
 
 ```sh
-tar -xzf midrust-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1
+tar -xzf midfm-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1
 ```
 
 ## Build and install
@@ -43,11 +43,11 @@ Needs Rust 1.88 or newer.
 ```sh
 make build
 make install     # to ~/.local/bin
-midrust [FOLDER]
+midfm [FOLDER]
 ```
 
 Without a folder it starts where you quit the last time, or in the current folder if that one is
-gone. `midrust .` always opens the current folder.
+gone. `midfm .` always opens the current folder.
 
 Archives are extracted by `bsdtar` (package `libarchive`), or by `tar`, `unzip`, `7z` or
 `unrar` if it is missing.
@@ -106,7 +106,7 @@ Esc or F3 close.
 
 ## Settings
 
-`~/.config/midrust/config.toml` is created on the first start, with a comment for every
+`~/.config/midfm/config.toml` is created on the first start, with a comment for every
 setting. It is read at every start. Press `,` to go there. For example:
 
 ```toml
@@ -125,14 +125,14 @@ bookmarks = ["~", "~/Downloads", "/etc"]
 | `folders_first` | `true` | Folders above files |
 | `extension_column` | `false` | Extensions in their own column, in windows of 60 columns or more |
 | `mark_moves_down` | `false` | Space and Insert also move the cursor down |
-| `remember_folder` | `true` | Start where you quit the last time. `midrust .` opens the current folder |
+| `remember_folder` | `true` | Start where you quit the last time. `midfm .` opens the current folder |
 | `bookmarks` | `["~", "~/Downloads"]` | Up to 6 folders for Ctrl+D |
 | `theme` | `"terminal"` | Colours, see below |
 
 ### Companion editor
 
 [nanorust](https://github.com/johnykvsky/nanorust) is a simple text editor for the terminal, made to
-go with midrust: small and quick, with the usual keys and the same five colour themes. To use it for
+go with midfm: small and quick, with the usual keys and the same five colour themes. To use it for
 F4, install it and set:
 
 ```toml
@@ -175,7 +175,7 @@ Compared with [Midnight Commander](https://midnight-commander.org) 4.8.33 (git 8
 [yazi](https://github.com/sxyazi/yazi) 26.9.1 (git 1c46bfbb), both built from source with their
 release settings. December 2026, AMD Ryzen 7 5800H, Manjaro Linux. Lower is better.
 
-| | midrust 0.0.1 | mc | yazi |
+| | midfm 0.0.1 | mc | yazi |
 |---|---|---|---|
 | Startup until files are visible | **5 ms** | 19 ms | 32 ms |
 | Memory, 50 files | **2 MB** | 7 MB | 49 MB |
@@ -194,7 +194,7 @@ release settings. December 2026, AMD Ryzen 7 5800H, Manjaro Linux. Lower is bett
   single reading, not a median.
 - The copies ran on a RAM disk. A real disk was not measured; there the
   disk itself often sets the limit.
-- (1) From a separate series of five runs, 553 to 654 ms: no real difference to midrust.
+- (1) From a separate series of five runs, 553 to 654 ms: no real difference to midfm.
 
 ## Limits
 
@@ -204,7 +204,7 @@ release settings. December 2026, AMD Ryzen 7 5800H, Manjaro Linux. Lower is bett
   UTF-16 files open as hex.
 - No network, no image preview, no browsing inside archives, no archives with a password.
 - A slow network drive can block the window while a folder is read.
-- `kill -9` or a power cut during a copy can leave a hidden `.midrust-*.tmp` file.
+- `kill -9` or a power cut during a copy can leave a hidden `.midfm-*.tmp` file.
 - macOS is planned but was never built or tested. Specific to it so far: the trash
   (`src/trash.rs`), `open` as the default opener and `pbcopy` for copying paths.
 

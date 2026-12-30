@@ -1050,7 +1050,7 @@ impl App {
         command
             .arg("-c")
             .arg(text)
-            .arg("midrust")
+            .arg("midfm")
             .args(self.chosen().iter().map(|e| argument(&e.name)))
             .current_dir(&self.folder);
         if let Some(entry) = self.current() {

@@ -1,6 +1,6 @@
 [package]
-name = "midrust"
-version = "0.0.2"
+name = "midfm"
+version = "0.0.3"
 edition = "2024"
 rust-version = "1.88"
 description = "Simple single-panel file manager for the terminal"

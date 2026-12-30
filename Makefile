@@ -1,7 +1,7 @@
 # Installs for the current user by default. For everyone:
 #   make build && sudo make install PREFIX=/usr/local
 PREFIX ?= $(HOME)/.local
-BIN     = target/release/midrust
+BIN     = target/release/midfm
 DIR    ?=
 
 .DEFAULT_GOAL := help
@@ -33,10 +33,10 @@ check: lint test ## Everything to run before a push
 install: ## Install the built app
 	@test -x $(BIN) || { echo "Run 'make build' first."; exit 1; }
 	install -d "$(DESTDIR)$(PREFIX)/bin"
-	install -m755 $(BIN) "$(DESTDIR)$(PREFIX)/bin/midrust"
+	install -m755 $(BIN) "$(DESTDIR)$(PREFIX)/bin/midfm"
 
 uninstall: ## Remove the app (settings are kept)
-	rm -f "$(DESTDIR)$(PREFIX)/bin/midrust"
+	rm -f "$(DESTDIR)$(PREFIX)/bin/midfm"
 
 clean: ## Delete build files (target/)
 	cargo clean

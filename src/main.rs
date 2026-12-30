@@ -1,4 +1,4 @@
-//! midrust: a simple single-panel file manager for the terminal.
+//! midfm: a simple single-panel file manager for the terminal.
 
 mod app;
 mod archive;
@@ -33,7 +33,7 @@ use app::{Action, App, External};
 use config::Config;
 
 const USAGE: &str = "\
-Usage: midrust [FOLDER]
+Usage: midfm [FOLDER]
 
   -h, --help         show this text
   -V, --version      show the version
@@ -51,7 +51,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("-V" | "--version") => {
-            println!("midrust {}", env!("CARGO_PKG_VERSION"));
+            println!("midfm {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         _ => {}
@@ -60,7 +60,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // Unlike `eprintln!`, does not panic when the terminal is gone.
-            let _ = writeln!(io::stderr(), "midrust: {e}");
+            let _ = writeln!(io::stderr(), "midfm: {e}");
             ExitCode::FAILURE
         }
     }
@@ -191,7 +191,7 @@ fn run(external: External) -> Result<(), String> {
         if !status.success() {
             println!("\n[{status}]");
         }
-        print!("\nPress Enter to return to midrust ");
+        print!("\nPress Enter to return to midfm ");
         let wait = io::stdout()
             .flush()
             .and_then(|()| io::stdin().read_line(&mut String::new()));

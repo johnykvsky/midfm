@@ -18,7 +18,7 @@ use crate::ops::{Job, Transfer};
 use crate::theme::Theme;
 use crate::viewer::{Row, Viewer};
 
-const HELP_TITLE: &str = concat!("midrust ", env!("CARGO_PKG_VERSION"), " - help");
+const HELP_TITLE: &str = concat!("midfm ", env!("CARGO_PKG_VERSION"), " - help");
 const HELP: &str = "\
 Up Down PgUp PgDn Home End   move
 Right, Enter                 open folder; Enter opens files
@@ -388,7 +388,7 @@ fn draw_dialog(frame: &mut Frame, theme: &Theme, dialog: &Dialog) {
         Dialog::Bookmarks { folders, cursor } => draw_bookmarks(frame, theme, folders, *cursor),
         Dialog::Quit => draw_text(
             frame,
-            "Quit midrust?",
+            "Quit midfm?",
             "Enter  quit    Esc  cancel",
             theme.warning,
         ),

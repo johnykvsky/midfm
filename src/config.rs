@@ -1,4 +1,4 @@
-//! Settings from `~/.config/midrust/config.toml`.
+//! Settings from `~/.config/midfm/config.toml`.
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -15,7 +15,7 @@ use crate::theme::{Colors, Theme, ThemeName};
 pub const MAX_BOOKMARKS: usize = 6;
 
 /// The file for the first start: all settings with their default values.
-const TEMPLATE: &str = r##"# Settings of midrust. They are read when it starts.
+const TEMPLATE: &str = r##"# Settings of midfm. They are read when it starts.
 # A line that is missing means the default value.
 
 # Show names that start with a dot. Ctrl+H switches it.
@@ -131,7 +131,7 @@ pub fn path() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| home().map(|h| h.join(".config")))
-        .map(|p| p.join("midrust/config.toml"))
+        .map(|p| p.join("midfm/config.toml"))
 }
 
 /// Not in the settings: that file belongs to the user.
@@ -140,7 +140,7 @@ pub fn last_folder_path() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| home().map(|h| h.join(".local/state")))
-        .map(|p| p.join("midrust/last-folder"))
+        .map(|p| p.join("midfm/last-folder"))
 }
 
 pub fn load_last_folder(file: &Path) -> Option<PathBuf> {
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn creates_a_file_that_loads_again() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("midrust/config.toml");
+        let file = dir.path().join("midfm/config.toml");
         assert_eq!(load(&file), (Config::default(), None));
         assert!(fs::read_to_string(&file).unwrap().contains("show_hidden"));
         assert_eq!(load(&file), (Config::default(), None));

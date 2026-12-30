@@ -424,7 +424,7 @@ fn help_shows_the_version_and_all_keys() {
     let mut t = Test::new();
     t.press(KeyCode::F(1));
     let screen = t.screen(80, 24);
-    let version = concat!("midrust ", env!("CARGO_PKG_VERSION"));
+    let version = concat!("midfm ", env!("CARGO_PKG_VERSION"));
     // The first and last line: nothing is cut off in a small terminal.
     for text in [
         version,
@@ -775,7 +775,7 @@ fn asks_before_quitting() {
     let mut t = Test::new();
     for key in [KeyCode::Char('q'), KeyCode::F(10)] {
         assert!(t.press(key).is_none());
-        assert!(t.screen(80, 20).contains("Quit midrust?"));
+        assert!(t.screen(80, 20).contains("Quit midfm?"));
         assert!(t.press(KeyCode::Esc).is_none());
         assert!(t.app.dialog.is_none());
     }

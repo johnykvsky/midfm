@@ -710,7 +710,7 @@ pub fn temp_path(path: &Path) -> io::Result<PathBuf> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     // Not based on the name, which may already have the maximum length.
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let name = format!(".midrust-{}-{n}.tmp", std::process::id());
+    let name = format!(".midfm-{}-{n}.tmp", std::process::id());
     path.file_name().ok_or(ErrorKind::InvalidInput)?;
     Ok(path.with_file_name(name))
 }
